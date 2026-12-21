@@ -2452,18 +2452,8 @@ window.ESG_DATA = {
     ]
   },
 
-  /* Realistic Classroom Benchmark Leaderboard Seeds */
-  leaderboardSeeds: [
-    { name: 'Camille_D', score: 92, converted: 11, resLeft: 10, rounds: 19, endingZh: '🏆 战略内化 · 全维共生', endingEn: '🏆 Benchmark Integration' },
-    { name: 'Chen_Siyuan', score: 87, converted: 10, resLeft: 8, rounds: 18, endingZh: '🌿 战略内化 · 三维均衡', endingEn: '🌿 Balanced Transformation' },
-    { name: 'Sophia_W', score: 83, converted: 9, resLeft: 11, rounds: 17, endingZh: '🌿 战略内化 · 三维均衡', endingEn: '🌿 Balanced Transformation' },
-    { name: 'Mateo_R', score: 78, converted: 9, resLeft: 6, rounds: 21, endingZh: '✨ 超额渗透 · 变革落地', endingEn: '✨ Deep Adoption Delivered' },
-    { name: 'Carbon', score: 75, converted: 9, resLeft: 6, rounds: 26, endingZh: '✨ 超额渗透 · 变革落地', endingEn: '✨ Deep Adoption Delivered' },
-    { name: 'Linnea_K', score: 71, converted: 8, resLeft: 9, rounds: 20, endingZh: '✅ 稳健过线 · 核心扎根', endingEn: '✅ Solid Threshold Delivery' },
-    { name: 'Alex_Chen', score: 65, converted: 7, resLeft: 5, rounds: 22, endingZh: '✅ 稳健过线 · 核心扎根', endingEn: '✅ Solid Threshold Delivery' },
-    { name: 'Hugo_M', score: 54, converted: 6, resLeft: 2, rounds: 24, endingZh: '⚠️ 高压过线 · 制度紧绷', endingEn: '⚠️ Strained Compliance' },
-    { name: 'Elena_V', score: 41, converted: 4, resLeft: 0, rounds: 25, endingZh: '❄️ 停留表面 · 漂绿隐忧', endingEn: '❄️ Symbolic Stalemate' }
-  ]
+  /* Live Leaderboard Seeds (empty so 100% of rows are real player attempts) */
+  leaderboardSeeds: []
 };
 
 
@@ -4053,7 +4043,15 @@ window.ESG_DATA = {
 (function () {
   const STORAGE_KEY_STATE = 'esg_sim_active_state_v1';
   const STORAGE_KEY_NAME = 'esg_sim_player_name_v1';
-  const STORAGE_KEY_LB = 'esg_sim_leaderboard_v1';
+  const STORAGE_KEY_CLASS = 'esg_sim_class_code_v1';
+  const STORAGE_KEY_LB = 'esg_sim_leaderboard_v2';
+  const STORAGE_KEY_CLOUD_URL = 'esg_sim_cloud_url_v1';
+
+  /* Default Google Apps Script Web App Endpoint (paste deployed /exec URL here for zero-config GitHub Pages sync) */
+  window.ESG_CLOUD_CONFIG = {
+    endpoint: '',
+    defaultClassCode: 'IESEG'
+  };
 
   let ui = {
     lang: 'en',
@@ -4068,7 +4066,13 @@ window.ESG_DATA = {
     replayIdx: 0,
     replayTimer: null,
     restartArmed: false,
-    toastTimer: null
+    toastTimer: null,
+    lbScope: 'cohort', // 'cohort' | 'ALL'
+    showCloudConfig: false,
+    cloudStatus: 'idle', // 'idle' | 'loading' | 'synced' | 'error'
+    cloudError: '',
+    cloudEntries: null,
+    lastSyncTime: ''
   };
 
   let gameState = null;
@@ -4110,34 +4114,120 @@ window.ESG_DATA = {
     return m ? m[ui.lang].name : id;
   }
 
-  /* ── LEADERBOARD PERSISTENCE ── */
-  function loadLeaderboard() {
+  /* ── CLOUD (GOOGLE SHEETS APPS SCRIPT) & LOCAL LEADERBOARD SYNC ── */
+  function getUrlParams() {
+    try {
+      return new URLSearchParams(window.location.search || '');
+    } catch (_) {
+      return new URLSearchParams();
+    }
+  }
+
+  function getActiveClassCode() {
+    const qClass = (getUrlParams().get('class') || '').trim().toUpperCase();
+    if (qClass) return qClass.slice(0, 24);
+    if (gameState && gameState.classCode) return gameState.classCode;
+    return (localStorage.getItem(STORAGE_KEY_CLASS) || window.ESG_CLOUD_CONFIG.defaultClassCode || 'IESEG').trim().toUpperCase();
+  }
+
+  function getCloudEndpoint() {
+    const qApi = (getUrlParams().get('api') || '').trim();
+    if (qApi && qApi.startsWith('https://script.google.com/')) return qApi;
+    if (window.ESG_CLOUD_CONFIG && window.ESG_CLOUD_CONFIG.endpoint) return window.ESG_CLOUD_CONFIG.endpoint.trim();
+    return (localStorage.getItem(STORAGE_KEY_CLOUD_URL) || '').trim();
+  }
+
+  function loadLocalEntries(filterCode) {
     let custom = [];
     try {
       custom = JSON.parse(localStorage.getItem(STORAGE_KEY_LB) || '[]');
     } catch (_) {
       custom = [];
     }
-    const merged = [...window.ESG_DATA.leaderboardSeeds, ...custom];
-    merged.sort((a, b) => b.score - a.score || b.converted - a.converted || b.resLeft - a.resLeft);
-    return merged.slice(0, 50);
+    const code = (filterCode || '').toUpperCase();
+    const filtered = (!code || code === 'ALL')
+      ? custom
+      : custom.filter((e) => (e.classCode || 'IESEG').toUpperCase() === code);
+    filtered.sort((a, b) => b.score - a.score || b.converted - a.converted || b.resLeft - a.resLeft);
+    return filtered.slice(0, 50);
   }
 
-  function recordRunToLeaderboard(state) {
+  function loadLeaderboard() {
+    const targetScope = ui.lbScope === 'ALL' ? 'ALL' : getActiveClassCode();
+    if (getCloudEndpoint() && Array.isArray(ui.cloudEntries)) {
+      const myRunIds = new Set(loadLocalEntries('ALL').map((e) => e.runId).filter(Boolean));
+      return ui.cloudEntries.map((e) => Object.assign({}, e, {
+        isCurrentPlayer: (e.runId && myRunIds.has(e.runId)) || (gameState && e.name === gameState.playerName)
+      }));
+    }
+    return loadLocalEntries(targetScope);
+  }
+
+  async function fetchCloudLeaderboard() {
+    const endpoint = getCloudEndpoint();
+    if (!endpoint) return;
+    const scopeCode = ui.lbScope === 'ALL' ? 'ALL' : getActiveClassCode();
+    ui.cloudStatus = 'loading';
+    ui.cloudError = '';
+    refreshLeaderboardViews();
+
+    try {
+      const sep = endpoint.includes('?') ? '&' : '?';
+      const url = `${endpoint}${sep}classCode=${encodeURIComponent(scopeCode)}&limit=50&_t=${Date.now()}`;
+      const resp = await fetch(url, { method: 'GET', redirect: 'follow' });
+      const data = await resp.json();
+      if (data && data.ok && Array.isArray(data.entries)) {
+        ui.cloudEntries = data.entries;
+        ui.cloudStatus = 'synced';
+        ui.lastSyncTime = new Date().toLocaleTimeString();
+      } else {
+        throw new Error((data && data.error) || 'Invalid response from Google Sheets Web App');
+      }
+    } catch (err) {
+      ui.cloudStatus = 'error';
+      ui.cloudError = String(err.message || err);
+    }
+    refreshLeaderboardViews();
+  }
+
+  function refreshLeaderboardViews() {
+    const lbModal = document.getElementById('lbModal');
+    if (lbModal && !lbModal.classList.contains('hidden')) {
+      document.getElementById('lbModalBody').innerHTML = renderLeaderboardSectionHTML();
+      wireLeaderboardControls(document.getElementById('lbModalBody'));
+    }
+    const endingLbBox = document.getElementById('endingLbContainer');
+    if (endingLbBox && ui.activeTab === 'ending') {
+      endingLbBox.innerHTML = renderLeaderboardSectionHTML();
+      wireLeaderboardControls(endingLbBox);
+    }
+  }
+
+  async function recordRunToLeaderboard(state) {
     if (state._lbRecorded) return;
     state._lbRecorded = true;
     const ending = window.ESGEngine.evaluateEnding(state);
+    const bd = ending.breakdown;
+    const classCode = state.classCode || getActiveClassCode();
+    const runId = `run_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
     const entry = {
+      runId,
+      classCode,
       name: state.playerName,
-      score: ending.breakdown.total,
-      converted: ending.breakdown.converted,
+      score: bd.total,
+      converted: bd.converted,
       resLeft: state.resources,
       rounds: state.logs.length,
+      credibility: state.credibility,
+      pressure: state.pressure,
+      pillarsCovered: bd.pillarsCovered,
       endingZh: ending.titleZh,
       endingEn: ending.titleEn,
       isCurrentPlayer: true,
-      ts: Date.now()
+      ts: new Date().toISOString()
     };
+
     let custom = [];
     try {
       custom = JSON.parse(localStorage.getItem(STORAGE_KEY_LB) || '[]');
@@ -4145,8 +4235,42 @@ window.ESG_DATA = {
       custom = [];
     }
     custom.push(entry);
-    localStorage.setItem(STORAGE_KEY_LB, JSON.stringify(custom.slice(-40)));
+    localStorage.setItem(STORAGE_KEY_LB, JSON.stringify(custom.slice(-60)));
     saveActiveState();
+
+    const endpoint = getCloudEndpoint();
+    if (!endpoint) return;
+
+    ui.cloudStatus = 'loading';
+    ui.cloudError = '';
+    refreshLeaderboardViews();
+
+    try {
+      // Use text/plain to avoid CORS OPTIONS preflight (required by Google Apps Script Web Apps)
+      const resp = await fetch(endpoint, {
+        method: 'POST',
+        redirect: 'follow',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify(entry)
+      });
+      const data = await resp.json();
+      if (data && data.ok && Array.isArray(data.entries)) {
+        if (ui.lbScope !== 'ALL') {
+          ui.cloudEntries = data.entries;
+        } else {
+          await fetchCloudLeaderboard();
+          return;
+        }
+        ui.cloudStatus = 'synced';
+        ui.lastSyncTime = new Date().toLocaleTimeString();
+      } else {
+        throw new Error((data && data.error) || 'Submission rejected');
+      }
+    } catch (err) {
+      ui.cloudStatus = 'error';
+      ui.cloudError = String(err.message || err);
+    }
+    refreshLeaderboardViews();
   }
 
   function saveActiveState() {
@@ -4210,11 +4334,21 @@ window.ESG_DATA = {
               </div>
             </div>
             <div class="name-box">
-              <label for="playerNameInput">${isZh ? '你的姓名 / 代号（用于复盘报告与排行榜）' : 'Your Name / Handle (for report & leaderboard)'}</label>
-              <div class="name-input-row">
-                <input id="playerNameInput" class="name-input" type="text" maxlength="24" value="${savedName.replace(/"/g, '&quot;')}" placeholder="${isZh ? '例如：Carbon' : 'e.g., Carbon'}" />
+              <div style="display:grid;grid-template-columns:1.35fr 0.85fr;gap:10px;">
+                <div>
+                  <label for="playerNameInput">${isZh ? '你的姓名 / 代号' : 'Your Name / Handle'}</label>
+                  <input id="playerNameInput" class="name-input" style="width:100%;" type="text" maxlength="24" value="${savedName.replace(/"/g, '&quot;')}" placeholder="${isZh ? '例如：Carbon' : 'e.g., Carbon'}" />
+                </div>
+                <div>
+                  <label for="classCodeInput">${isZh ? '课堂编号 (Cohort)' : 'Class / Cohort Code'}</label>
+                  <input id="classCodeInput" class="name-input" style="width:100%;text-transform:uppercase;" type="text" maxlength="20" value="${getActiveClassCode().replace(/"/g, '&quot;')}" placeholder="IESEG" />
+                </div>
               </div>
-              <div class="name-hint">${isZh ? '本地存储，结算是自动计入模拟排行榜与 PDF 报告。' : 'Stored locally for your leaderboard rank and PDF debrief.'}</div>
+              <div class="name-hint">
+                ${getCloudEndpoint()
+                  ? (isZh ? '🟢 已连接 Google Sheets 实时云端排行榜，结算后全班跨设备实时自动更新。' : '🟢 Connected to live Google Sheets classroom leaderboard — scores sync across all devices automatically.')
+                  : (isZh ? '用于生成 PDF 复盘报告与课堂排行榜（支持接入 Google Sheets 实现全班跨设备实时同步）。' : 'Used for your PDF debrief and leaderboard (connect Google Sheets Web App URL for live multi-device class sync).')}
+              </div>
             </div>
           </div>
           <div class="intro-preview-card">
@@ -4228,6 +4362,12 @@ window.ESG_DATA = {
       const input = document.getElementById('playerNameInput');
       input.addEventListener('input', () => {
         localStorage.setItem(STORAGE_KEY_NAME, input.value.trim() || 'Carbon');
+      });
+      const classInput = document.getElementById('classCodeInput');
+      classInput.addEventListener('input', () => {
+        const code = (classInput.value.trim() || 'IESEG').toUpperCase();
+        localStorage.setItem(STORAGE_KEY_CLASS, code);
+        if (gameState) gameState.classCode = code;
       });
       const previewState = gameState || window.ESGEngine.createNewGameState(savedName, ui.lang);
       window.ESGVisuals.renderNetworkSVG(document.getElementById('introPreviewSvg'), previewState, { filter: 'pillar' });
@@ -4328,13 +4468,18 @@ window.ESG_DATA = {
 
   function closeIntroAndStart() {
     const input = document.getElementById('playerNameInput');
+    const classInput = document.getElementById('classCodeInput');
     const chosenName = (input ? input.value.trim() : localStorage.getItem(STORAGE_KEY_NAME)) || 'Carbon';
+    const chosenClass = ((classInput ? classInput.value.trim() : getActiveClassCode()) || 'IESEG').toUpperCase();
     localStorage.setItem(STORAGE_KEY_NAME, chosenName);
+    localStorage.setItem(STORAGE_KEY_CLASS, chosenClass);
 
     if (!gameState) {
       gameState = window.ESGEngine.createNewGameState(chosenName, ui.lang);
+      gameState.classCode = chosenClass;
     } else {
       gameState.playerName = chosenName;
+      gameState.classCode = chosenClass;
       gameState.lang = ui.lang;
     }
     saveActiveState();
@@ -4350,7 +4495,7 @@ window.ESG_DATA = {
 
     document.getElementById('appTitle').textContent = t('appTitle');
     document.getElementById('appSubtitle').textContent = t('appSubtitle');
-    document.getElementById('playerNameBadge').textContent = gameState.playerName;
+    document.getElementById('playerNameBadge').textContent = `${gameState.playerName} · ${gameState.classCode || getActiveClassCode()}`;
     document.getElementById('langToggleBtn').textContent = t('langBtn');
     document.getElementById('lbBtn').textContent = t('lbBtn');
     document.getElementById('exportPdfBtn').textContent = t('exportBtn');
@@ -5535,9 +5680,9 @@ window.ESG_DATA = {
 
         <div class="panel">
           <div class="panel-header">
-            <div class="panel-title">🏆 ${isZh ? 'ESG 融合模拟排行榜' : 'ESG Integration Leaderboard'}</div>
+            <div class="panel-title">🏆 ${isZh ? 'ESG 融合模拟实时排行榜' : 'ESG Integration Live Leaderboard'}</div>
           </div>
-          ${renderLeaderboardTableHTML(lb)}
+          <div id="endingLbContainer">${renderLeaderboardSectionHTML()}</div>
         </div>
       </div>
     `;
@@ -5579,6 +5724,10 @@ window.ESG_DATA = {
 
     document.getElementById('replayPlayBtn').addEventListener('click', toggleReplayTimer);
     document.getElementById('endingExportBtn').addEventListener('click', () => window.print());
+    wireLeaderboardControls(document.getElementById('endingLbContainer'));
+    if (getCloudEndpoint() && ui.cloudStatus === 'idle') {
+      fetchCloudLeaderboard();
+    }
 
     const restartBtn = document.getElementById('doubleRestartBtn');
     restartBtn.addEventListener('click', () => {
@@ -5648,15 +5797,75 @@ window.ESG_DATA = {
     }, 800);
   }
 
-  function renderLeaderboardTableHTML(entries) {
+  function renderLeaderboardSectionHTML() {
     const isZh = ui.lang === 'zh';
+    const endpoint = getCloudEndpoint();
+    const activeCode = getActiveClassCode();
+    const entries = loadLeaderboard();
+    const hardcoded = !!(window.ESG_CLOUD_CONFIG && window.ESG_CLOUD_CONFIG.endpoint);
+
+    let statusBanner = '';
+    if (endpoint) {
+      if (ui.cloudStatus === 'loading') {
+        statusBanner = `<span class="pill pill-warm">⏳ ${isZh ? '正在同步 Google Sheets 云端数据...' : 'Syncing with Google Sheets...'}</span>`;
+      } else if (ui.cloudStatus === 'error') {
+        statusBanner = `<span class="pill" style="background:var(--danger-bg);color:var(--danger);">⚠️ ${isZh ? '云端连接异常：' : 'Sync error: '}${ui.cloudError}</span>`;
+      } else {
+        statusBanner = `<span class="pill pill-hot">🟢 ${isZh ? 'Google Sheets 实时云端同步' : 'Live Google Sheets Sync'}${ui.lastSyncTime ? ` (${ui.lastSyncTime})` : ''}</span>`;
+      }
+    } else {
+      statusBanner = `<span class="pill" style="background:var(--warn-bg);color:#92400e;">🟡 ${isZh ? '本地模式（待绑定 Google Sheets Web App URL）' : 'Local Mode (Connect Google Sheets Web App URL for class sync)'}</span>`;
+    }
+
+    const controlsHtml = `
+      <div class="no-print" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          ${statusBanner}
+          <button type="button" class="filter-chip js-lb-scope ${ui.lbScope === 'cohort' ? 'active' : ''}" data-scope="cohort">
+            🏫 ${activeCode}
+          </button>
+          <button type="button" class="filter-chip js-lb-scope ${ui.lbScope === 'ALL' ? 'active' : ''}" data-scope="ALL">
+            🌐 ${isZh ? '全部班级' : 'All Cohorts'}
+          </button>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;">
+          ${endpoint ? `<button type="button" class="btn-ghost js-lb-refresh">🔄 ${isZh ? '刷新榜单' : 'Refresh'}</button>` : ''}
+          ${!hardcoded ? `<button type="button" class="btn-ghost js-lb-cfg-toggle">⚙️ ${isZh ? '连接 Google Sheet' : 'Connect Sheet'}</button>` : ''}
+        </div>
+      </div>
+      ${(!hardcoded && ui.showCloudConfig) ? `
+        <div class="no-print" style="background:var(--surface-3);border:1px solid var(--border-strong);border-radius:11px;padding:12px;margin-bottom:12px;">
+          <div style="font-size:12.5px;font-weight:700;color:var(--primary-dark);margin-bottom:6px;">
+            ${isZh ? '粘贴 Google Apps Script 部署生成的 Web App URL (/exec)：' : 'Paste your deployed Google Apps Script Web App URL (ending in /exec):'}
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <input type="url" class="name-input js-cloud-url-input" style="font-size:12.5px;padding:7px 10px;" placeholder="https://script.google.com/macros/s/AKfycb.../exec" value="${endpoint.replace(/"/g, '&quot;')}" />
+            <button type="button" class="btn btn-primary js-save-cloud-url" style="padding:7px 14px;font-size:12.5px;">${isZh ? '保存并连接' : 'Save & Sync'}</button>
+          </div>
+        </div>
+      ` : ''}
+    `;
+
+    if (!entries.length) {
+      return `
+        ${controlsHtml}
+        <div style="padding:22px 14px;text-align:center;color:var(--muted);background:var(--surface-2);border:1px dashed var(--border);border-radius:12px;font-size:13px;">
+          ${isZh
+            ? `当前班级（${ui.lbScope === 'ALL' ? '全部' : activeCode}）暂无已完成记录。完成一局结算后将自动实时上榜！`
+            : `No completed attempts recorded for ${ui.lbScope === 'ALL' ? 'any cohort' : activeCode} yet — finish and settle a run to claim #1!`}
+        </div>
+      `;
+    }
+
     return `
+      ${controlsHtml}
       <div style="overflow-x:auto;">
         <table class="data-table">
           <thead>
             <tr>
               <th>#</th>
               <th>${isZh ? '操盘人' : 'Player'}</th>
+              ${ui.lbScope === 'ALL' ? `<th>${isZh ? '班级' : 'Cohort'}</th>` : ''}
               <th>${isZh ? '总分' : 'Score'}</th>
               <th>${isZh ? '融合人数' : 'Converted'}</th>
               <th>${isZh ? '余资源' : 'Res Left'}</th>
@@ -5665,21 +5874,63 @@ window.ESG_DATA = {
             </tr>
           </thead>
           <tbody>
-            ${entries.slice(0, 15).map((e, idx) => `
+            ${entries.slice(0, 30).map((e, idx) => `
               <tr style="${e.isCurrentPlayer ? 'background:var(--primary-light);font-weight:700;' : ''}">
                 <td><strong>${idx + 1}</strong></td>
                 <td>${e.name} ${e.isCurrentPlayer ? '⭐' : ''}</td>
+                ${ui.lbScope === 'ALL' ? `<td><span class="pill" style="background:var(--surface-3);color:var(--primary-dark);">${e.classCode || 'IESEG'}</span></td>` : ''}
                 <td><strong>${e.score}</strong></td>
                 <td>${e.converted}/12</td>
                 <td>${e.resLeft}</td>
                 <td>${e.rounds}</td>
-                <td style="font-size:12px;">${isZh ? e.endingZh : e.endingEn}</td>
+                <td style="font-size:12px;">${isZh ? (e.endingZh || e.endingEn) : (e.endingEn || e.endingZh)}</td>
               </tr>
             `).join('')}
           </tbody>
         </table>
       </div>
     `;
+  }
+
+  function wireLeaderboardControls(container) {
+    if (!container) return;
+    container.querySelectorAll('.js-lb-scope').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        ui.lbScope = btn.getAttribute('data-scope') || 'cohort';
+        if (getCloudEndpoint()) {
+          fetchCloudLeaderboard();
+        } else {
+          refreshLeaderboardViews();
+        }
+      });
+    });
+    const refreshBtn = container.querySelector('.js-lb-refresh');
+    if (refreshBtn) {
+      refreshBtn.addEventListener('click', () => fetchCloudLeaderboard());
+    }
+    const cfgBtn = container.querySelector('.js-lb-cfg-toggle');
+    if (cfgBtn) {
+      cfgBtn.addEventListener('click', () => {
+        ui.showCloudConfig = !ui.showCloudConfig;
+        refreshLeaderboardViews();
+      });
+    }
+    const saveBtn = container.querySelector('.js-save-cloud-url');
+    if (saveBtn) {
+      saveBtn.addEventListener('click', () => {
+        const inp = container.querySelector('.js-cloud-url-input');
+        const val = (inp ? inp.value.trim() : '');
+        localStorage.setItem(STORAGE_KEY_CLOUD_URL, val);
+        ui.showCloudConfig = false;
+        ui.cloudEntries = null;
+        if (val) {
+          fetchCloudLeaderboard();
+        } else {
+          ui.cloudStatus = 'idle';
+          refreshLeaderboardViews();
+        }
+      });
+    }
   }
 
   /* ── MASTER RENDER & NAVIGATION ── */
@@ -5703,7 +5954,9 @@ window.ESG_DATA = {
   function startFreshRun() {
     stopReplayTimer();
     const savedName = localStorage.getItem(STORAGE_KEY_NAME) || (gameState ? gameState.playerName : 'Carbon');
+    const savedClass = getActiveClassCode();
     gameState = window.ESGEngine.createNewGameState(savedName, ui.lang);
+    gameState.classCode = savedClass;
     ui.selectedActionId = null;
     ui.selectedTargets = [];
     ui.selectedMentorId = null;
@@ -5744,6 +5997,9 @@ window.ESG_DATA = {
 
     if (!gameState) {
       gameState = window.ESGEngine.createNewGameState(savedName, ui.lang);
+      gameState.classCode = getActiveClassCode();
+    } else if (!gameState.classCode) {
+      gameState.classCode = getActiveClassCode();
     }
 
     // Show intro briefing on fresh load
@@ -5821,11 +6077,16 @@ window.ESG_DATA = {
     document.getElementById('lbBtn').addEventListener('click', () => {
       const isZh = ui.lang === 'zh';
       document.getElementById('lbModalTitle').textContent = isZh
-        ? '🏆 ESG 深度融合模拟排行榜'
-        : '🏆 ESG Integration Simulation Leaderboard';
+        ? '🏆 ESG 深度融合模拟实时排行榜'
+        : '🏆 ESG Integration Live Leaderboard';
       document.getElementById('closeLbBtn').textContent = isZh ? '关闭 ×' : 'Close ×';
-      document.getElementById('lbModalBody').innerHTML = renderLeaderboardTableHTML(loadLeaderboard());
+      const bodyEl = document.getElementById('lbModalBody');
+      bodyEl.innerHTML = renderLeaderboardSectionHTML();
+      wireLeaderboardControls(bodyEl);
       document.getElementById('lbModal').classList.remove('hidden');
+      if (getCloudEndpoint()) {
+        fetchCloudLeaderboard();
+      }
     });
 
     document.getElementById('closeLbBtn').addEventListener('click', () => {
