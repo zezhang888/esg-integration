@@ -4041,16 +4041,16 @@ window.ESG_DATA = {
    ═══════════════════════════════════════════════════════════════════════════ */
 
 (function () {
-  const STORAGE_KEY_STATE = 'esg_sim_active_state_v1';
+  const STORAGE_KEY_STATE = 'esg_sim_active_state_v2';
   const STORAGE_KEY_NAME = 'esg_sim_player_name_v1';
-  const STORAGE_KEY_CLASS = 'esg_sim_class_code_v1';
-  const STORAGE_KEY_LB = 'esg_sim_leaderboard_v2';
+  const STORAGE_KEY_CLASS = 'esg_sim_class_code_v2';
+  const STORAGE_KEY_LB = 'esg_sim_leaderboard_v3';
   const STORAGE_KEY_CLOUD_URL = 'esg_sim_cloud_url_v1';
 
   /* Default Google Apps Script Web App Endpoint (paste deployed /exec URL here for zero-config GitHub Pages sync) */
   window.ESG_CLOUD_CONFIG = {
     endpoint: 'https://script.google.com/macros/s/AKfycbx5BfZFPgelNZmUP97QKGI2Q3pyfZL0xAK2yZGrP4GnScY6DwQyp55qFnWoKHV5fQ74xw/exec',
-    defaultClassCode: 'IESEG'
+    defaultClassCode: 'HKU'
   };
 
   let ui = {
@@ -4126,8 +4126,10 @@ window.ESG_DATA = {
   function getActiveClassCode() {
     const qClass = (getUrlParams().get('class') || '').trim().toUpperCase();
     if (qClass) return qClass.slice(0, 24);
+    const saved = (localStorage.getItem(STORAGE_KEY_CLASS) || '').trim().toUpperCase();
+    if (saved) return saved;
     if (gameState && gameState.classCode) return gameState.classCode;
-    return (localStorage.getItem(STORAGE_KEY_CLASS) || window.ESG_CLOUD_CONFIG.defaultClassCode || 'IESEG').trim().toUpperCase();
+    return (window.ESG_CLOUD_CONFIG.defaultClassCode || 'HKU').trim().toUpperCase();
   }
 
   function getCloudEndpoint() {
@@ -4147,7 +4149,7 @@ window.ESG_DATA = {
     const code = (filterCode || '').toUpperCase();
     const filtered = (!code || code === 'ALL')
       ? custom
-      : custom.filter((e) => (e.classCode || 'IESEG').toUpperCase() === code);
+      : custom.filter((e) => (e.classCode || 'HKU').toUpperCase() === code);
     filtered.sort((a, b) => b.score - a.score || b.converted - a.converted || b.resLeft - a.resLeft);
     return filtered.slice(0, 50);
   }
@@ -4341,7 +4343,7 @@ window.ESG_DATA = {
                 </div>
                 <div>
                   <label for="classCodeInput">${isZh ? '课堂编号 (Cohort)' : 'Class / Cohort Code'}</label>
-                  <input id="classCodeInput" class="name-input" style="width:100%;text-transform:uppercase;" type="text" maxlength="20" value="${getActiveClassCode().replace(/"/g, '&quot;')}" placeholder="IESEG" />
+                  <input id="classCodeInput" class="name-input" style="width:100%;text-transform:uppercase;" type="text" maxlength="20" value="${getActiveClassCode().replace(/"/g, '&quot;')}" placeholder="HKU" />
                 </div>
               </div>
               <div class="name-hint">
@@ -4365,7 +4367,7 @@ window.ESG_DATA = {
       });
       const classInput = document.getElementById('classCodeInput');
       classInput.addEventListener('input', () => {
-        const code = (classInput.value.trim() || 'IESEG').toUpperCase();
+        const code = (classInput.value.trim() || 'HKU').toUpperCase();
         localStorage.setItem(STORAGE_KEY_CLASS, code);
         if (gameState) gameState.classCode = code;
       });
@@ -4470,7 +4472,7 @@ window.ESG_DATA = {
     const input = document.getElementById('playerNameInput');
     const classInput = document.getElementById('classCodeInput');
     const chosenName = (input ? input.value.trim() : localStorage.getItem(STORAGE_KEY_NAME)) || 'Carbon';
-    const chosenClass = ((classInput ? classInput.value.trim() : getActiveClassCode()) || 'IESEG').toUpperCase();
+    const chosenClass = ((classInput ? classInput.value.trim() : getActiveClassCode()) || 'HKU').toUpperCase();
     localStorage.setItem(STORAGE_KEY_NAME, chosenName);
     localStorage.setItem(STORAGE_KEY_CLASS, chosenClass);
 
@@ -5878,7 +5880,7 @@ window.ESG_DATA = {
               <tr style="${e.isCurrentPlayer ? 'background:var(--primary-light);font-weight:700;' : ''}">
                 <td><strong>${idx + 1}</strong></td>
                 <td>${e.name} ${e.isCurrentPlayer ? '⭐' : ''}</td>
-                ${ui.lbScope === 'ALL' ? `<td><span class="pill" style="background:var(--surface-3);color:var(--primary-dark);">${e.classCode || 'IESEG'}</span></td>` : ''}
+                ${ui.lbScope === 'ALL' ? `<td><span class="pill" style="background:var(--surface-3);color:var(--primary-dark);">${e.classCode || 'HKU'}</span></td>` : ''}
                 <td><strong>${e.score}</strong></td>
                 <td>${e.converted}/12</td>
                 <td>${e.resLeft}</td>
